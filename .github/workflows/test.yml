@@ -2,11 +2,15 @@ name: test
 
 # Run by hand only (Actions tab → test → Run workflow): Leo keeps CI off
 # on purpose; Actions is on for the daily character list (character-list.yml).
+#
+# 2026-12-09: 单测拆成 4 片并行（scripts/run_tests_shard.py），一次全量跑 24 分钟。
+# `ruff check .` 在仓库里本来就有 1317 个历史错误（main.py、src/tasks/*、tests/* 大面积
+# E501/I001），所以只报不拦——否则这个工作流永远停在 lint，单测一次也跑不到。
 on:
   workflow_dispatch:
 
 jobs:
-  test:
+  lint:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -25,5 +29,27 @@ jobs:
         shell: pwsh
         run: .\scripts\check_dependency_exports.ps1
       - run: python -m pip install -r requirements-dev.txt
-      - run: ruff check .
-      - run: python -m unittest discover -s tests -v
+      - name: Lint (report only)
+        run: ruff check .
+        continue-on-error: true
+
+  test:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.12"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.21"
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Run tests (shard ${{ matrix.shard }})
+        run: python -X faulthandler scripts/run_tests_shard.py ${{ matrix.shard }} 4

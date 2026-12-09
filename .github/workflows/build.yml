@@ -18,7 +18,78 @@ permissions:
   contents: write
 
 jobs:
+  # 单元测试拆成 4 片并行（2026-12-09）：一次全量跑 6800 个测试要 24.1 分钟，
+  # 占整次构建 37 分钟的 66%，其中三个图像重的文件就吃了 22%。
+  # 分片逻辑在 scripts/run_tests_shard.py（每个 test_*.py 恰好进一片）。
+  tests:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      PYTHONIOENCODING: "UTF-8"
+      PYTHONLEGACYWINDOWSSTDIO: "UTF-8"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.21"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run tests (shard ${{ matrix.shard }})
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+          CNB_GH: ""
+          OK_GH: ""
+          SIGNPATH_API_TOKEN: ""
+          MirrorChyanUploadToken: ""
+          ACTIONS_RUNTIME_TOKEN: ""
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+        run: |
+          @(
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+            "CNB_GH",
+            "OK_GH",
+            "SIGNPATH_API_TOKEN",
+            "MirrorChyanUploadToken",
+            "ACTIONS_RUNTIME_TOKEN",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+          ) | ForEach-Object {
+            Remove-Item "Env:\$_" -ErrorAction SilentlyContinue
+          }
+
+          # 2026-11-15/16: the run died silently in the first real OCR test
+          # (test_affinity_talk, OpenVINO inference) 3 times in 5, with no
+          # traceback.  Print the runner CPU and let faulthandler dump the
+          # stack of a native crash, so the next one says where it died.
+          Get-CimInstance Win32_Processor | ForEach-Object { "CPU: $($_.Name)" }
+          python -X faulthandler scripts/run_tests_shard.py ${{ matrix.shard }} 4
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            "unittest exit code: $code (0x{0:X8})" -f $code
+            exit $code
+          }
+
   prepare:
+    needs: tests
     runs-on: windows-latest
     outputs:
       package_mode: ${{ steps.package-mode.outputs.mode }}
@@ -82,43 +153,6 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-
-      - name: Run tests
-        shell: pwsh
-        env:
-          GITHUB_TOKEN: ""
-          GH_TOKEN: ""
-          CNB_GH: ""
-          OK_GH: ""
-          SIGNPATH_API_TOKEN: ""
-          MirrorChyanUploadToken: ""
-          ACTIONS_RUNTIME_TOKEN: ""
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
-        run: |
-          @(
-            "GITHUB_TOKEN",
-            "GH_TOKEN",
-            "CNB_GH",
-            "OK_GH",
-            "SIGNPATH_API_TOKEN",
-            "MirrorChyanUploadToken",
-            "ACTIONS_RUNTIME_TOKEN",
-            "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
-          ) | ForEach-Object {
-            Remove-Item "Env:\$_" -ErrorAction SilentlyContinue
-          }
-
-          # 2026-11-15/16: the run died silently in the first real OCR test
-          # (test_affinity_talk, OpenVINO inference) 3 times in 5, with no
-          # traceback.  Print the runner CPU and let faulthandler dump the
-          # stack of a native crash, so the next one says where it died.
-          Get-CimInstance Win32_Processor | ForEach-Object { "CPU: $($_.Name)" }
-          python -X faulthandler -m unittest discover -s tests -v
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            "unittest exit code: $code (0x{0:X8})" -f $code
-            exit $code
-          }
 
       - name: Inline ok-script for update repository
         run: |
