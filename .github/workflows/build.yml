@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - "v*"
+  # 手动触发（2026-12-09）：fork 里 push tag 不会触发 workflow，用
+  # `gh workflow run build.yml --ref <tag>` 打一次；ref 用 tag 时
+  # github.ref_name 仍是 tag，下面的发布逻辑不用改。
+  workflow_dispatch:
 
 concurrency:
   group: build-${{ github.ref }}
