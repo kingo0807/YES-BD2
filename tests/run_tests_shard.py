@@ -1,36 +1,39 @@
-"""Run one shard of the unit tests (the build workflow shards them).
+"""Print the test modules of one shard (the workflows shard the suite).
 
-One full run of the suite took 24.1 minutes on windows-latest (6800 tests,
-2026-12-09), and 22% of that was three image-heavy files; `.github/workflows/
-build.yml` runs this in a 4-way matrix so a release waits about 7 minutes
-instead of 24.  Every ``tests/test_*.py`` file runs in exactly one shard:
+One full run took 24.1 minutes on windows-latest (6800 tests, 2026-12-09), and
+22% of it was three image-heavy files; `.github/workflows/build.yml` and
+`test.yml` run this for shard 0..3 and pass the modules to `python -m unittest`,
+so a release waits about 8 minutes instead of 24.  The tests themselves must run
+in a real `python -m unittest` process: `src/compat/real_pc_guard.py` and
+`src/utils/test_run.py` only stand in for the PC / keep their files in a
+temporary folder there (2026-12-09: running them from a plain script skipped the
+guard, 42 tests failed).
 
-* the few heaviest files (measured on that run; the list is only about
-  balance, never correctness) are spread over the shards;
-* every other file goes by a stable hash of its name, so a rerun puts the
-  same file in the same shard.
+Every ``tests/test_*.py`` file goes to exactly one shard:
 
-The shards share nothing.  A failing test fails its own shard, which fails
-the matrix and so the release.
+* the few heaviest files (measured on that run; the list is only about balance,
+  never correctness) are spread over the shards;
+* every other file goes by a stable hash of its name, so a rerun puts the same
+  file in the same shard.
 
-    python scripts/run_tests_shard.py <shard> <count>
-    python scripts/run_tests_shard.py <shard> <count> --list   # no imports
+This file is under ``tests/`` on purpose: ``real_pc_guard.unit_test_process()``
+also arms itself for a file in ``tests/`` run directly, so the listing process
+cannot touch the PC either.
+
+    python tests/run_tests_shard.py <shard> <count>    # tests.test_a tests.test_b ...
 """
 
 from __future__ import annotations
 
 import hashlib
-import importlib
 import pathlib
 import sys
-import unittest
 
 # Heaviest files of a full run (seconds, 2026-12-09): test_page_lookalikes 230,
 # test_brightness_stress_1206 93, test_brightness_stress_1205 79,
 # test_teleport_brightness_1205 63, test_infinite_gacha 60,
 # test_dark_teleport_page_not_loading 59, test_floating_fit 49,
-# test_schedule_dialog_fit 46.  Spreading them keeps one shard from taking
-# them all; a name that no longer exists is simply skipped.
+# test_schedule_dialog_fit 46.
 HEAVIEST = (
     "test_page_lookalikes",
     "test_brightness_stress_1206",
@@ -64,26 +67,18 @@ def main(argv: list[str]) -> int:
         return 2
     shard, count = int(argv[1]), int(argv[2])
     if count < 1 or not 0 <= shard < count:
-        print(f"shard {shard} does not exist in {count} shards")
+        print(f"shard {shard} does not exist in {count} shards", file=sys.stderr)
         return 2
     root = pathlib.Path(__file__).resolve().parents[1]
     paths = sorted((root / "tests").glob("test_*.py"))
     mine = shard_files(paths, shard, count)
-    print(f"shard {shard}/{count}: {len(mine)} of {len(paths)} test files")
+    print(
+        f"shard {shard}/{count}: {len(mine)} of {len(paths)} test files",
+        file=sys.stderr,
+    )
     for path in mine:
-        print(f"  {path.name}")
-    if "--list" in argv:
-        return 0
-
-    # `tests` is a namespace package (no __init__.py): the repo root has to be
-    # importable by name, the way `python -m unittest discover -s tests` runs.
-    sys.path.insert(0, str(root))
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite()
-    for path in mine:
-        suite.addTests(loader.loadTestsFromModule(importlib.import_module(f"tests.{path.stem}")))
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
+        print(f"tests.{path.stem}")
+    return 0
 
 
 if __name__ == "__main__":

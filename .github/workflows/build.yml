@@ -81,7 +81,12 @@ jobs:
           # traceback.  Print the runner CPU and let faulthandler dump the
           # stack of a native crash, so the next one says where it died.
           Get-CimInstance Win32_Processor | ForEach-Object { "CPU: $($_.Name)" }
-          python -X faulthandler scripts/run_tests_shard.py ${{ matrix.shard }} 4
+          $modules = python tests/run_tests_shard.py ${{ matrix.shard }} 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # 必须是 `python -m unittest` 进程：real_pc_guard 和 test_run 只在那里面
+          # 才接管真实 PC / 把产物写进临时目录（2026-12-09 用普通脚本跑，守卫没装，
+          # 42 个测试当场失败）。
+          python -X faulthandler -m unittest -v @modules
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             "unittest exit code: $code (0x{0:X8})" -f $code
