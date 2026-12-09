@@ -61,7 +61,9 @@ class BD2Interaction(PostMessageInteraction):
 
     def on_destroy(self):
         # The game must read the real cursor again once the tool is gone.
-        self._fake.detach()
+        fake = getattr(self, "_fake", None)
+        if fake is not None:
+            fake.detach()
 
     def _game_hwnd(self) -> int:
         window = getattr(self, "hwnd_window", None)
@@ -69,16 +71,22 @@ class BD2Interaction(PostMessageInteraction):
 
     def _fake_ready(self) -> bool:
         """The game reads a pointer this tool writes into it, so the system
-        cursor can stay wherever the player left it."""
-        if not self._fake_enabled:
+        cursor can stay wherever the player left it.
+
+        Tolerates an interaction built with ``object.__new__`` (the unit tests
+        for block_input/mouse_up do that): no fake cursor, old behaviour.
+        """
+        fake = getattr(self, "_fake", None)
+        if fake is None or not getattr(self, "_fake_enabled", False):
             return False
-        if self._fake.active:
+        if fake.active:
             return True
-        return self._fake.attach(self._game_hwnd())
+        return fake.attach(self._game_hwnd())
 
     @property
     def fake_cursor_active(self) -> bool:
-        return self._fake.active
+        fake = getattr(self, "_fake", None)
+        return bool(fake is not None and fake.active)
 
     def background_click_enabled(self) -> bool:
         """Read by ``BaseBD2Task.operate_click``: with the fake pointer nothing
@@ -102,12 +110,13 @@ class BD2Interaction(PostMessageInteraction):
         The fake pointer is unhooked for the body, so the game reads the real
         cursor the action is made with, and hooked again afterwards.
         """
-        resumed = self._fake.suspend()
+        fake = getattr(self, "_fake", None)
+        resumed = bool(fake is not None and fake.suspend())
         try:
             yield
         finally:
             if resumed:
-                self._fake.attach(self._game_hwnd())
+                fake.attach(self._game_hwnd())
 
     def scroll(self, x, y, scroll_amount):
         with self._input_lock:
@@ -307,7 +316,8 @@ class BD2Interaction(PostMessageInteraction):
     def _restore_cursor(self):
         if _in_clone():
             return  # nobody else uses the clone's cursor; leave it on the target
-        if self._fake.active:
+        fake = getattr(self, "_fake", None)
+        if fake is not None and fake.active:
             return  # the real cursor was never moved
         if not self.cursor_position:
             return

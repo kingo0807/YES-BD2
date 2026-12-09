@@ -43,8 +43,8 @@ Known limit: if the tool is killed outright (Task Manager) the hook is never
 removed and the game keeps reading the last fake point until it is restarted.
 A normal stop, a pause and the tool's own exit all ``detach()``.
 
-The kernel32 entry points are bound from a table on purpose: writing
-``kernel32.WriteProcessMemory(...)`` in ``src/`` would have to go into
+The kernel32 entry points are bound from a table on purpose: writing a
+``kernel32!WriteProcessMemory(...)`` call in ``src/`` would have to go into
 ``src/compat/real_pc_guard.py``'s list of calls that change the PC, and this
 module refuses to run at all under the test guard (see ``_can_inject``).
 """
