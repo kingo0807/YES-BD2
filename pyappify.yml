@@ -7,7 +7,8 @@ profiles:
   # One installer for everyone (Leo 2026-10-08): the China/Global split only
   # chose the update source, and every install now updates from GitHub.
   - name: "Full"
-    git_url: "https://github.com/nobell001/YES-BD2-update.git"
+    # 自建更新源（kingo0807 的 fork，2026-12-09）：启动器从这里拉新版本。
+    git_url: "https://github.com/kingo0807/YES-BD2-update.git"
     admin: true
     main_script: "main.py"
     requires_python: "3.12"

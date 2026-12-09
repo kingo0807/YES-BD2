@@ -34,8 +34,8 @@ jobs:
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           git config --global core.autocrlf false
           git config --global core.eol lf
-          git config --global user.email "216898479+nobell001@users.noreply.github.com"
-          git config --global user.name "nobell001"
+          git config --global user.email "2747234625@qq.com"
+          git config --global user.name "kingo0807"
 
       - uses: actions/checkout@v7
         with:
@@ -148,7 +148,7 @@ jobs:
         uses: ok-oldking/partial-sync-repo@bbd55c1dffbcc1292a12295d949e7807b35ea93e
         with:
           repos: |
-            https://nobell001:${{ secrets.OK_GH }}@github.com/nobell001/YES-BD2-update.git
+            https://kingo0807:${{ secrets.OK_GH }}@github.com/kingo0807/YES-BD2-update.git
           sync_list: "deploy.txt"
           tag: ${{ github.ref_name }}
           gitignore_file: ".update_repo_gitignore"
