@@ -1,4 +1,4 @@
-"""Game sizes the tool is built and tested for, and what happens on others.
+"""The game windows the tool can run in, and what happens on the others.
 
 A player on 2026-10-09 ran the game in a smaller window: the tool started
 anyway (ok-script accepts any 16:9 size from 1280x720 up), the shrunken
@@ -8,6 +8,14 @@ cartridge bar and clicked the map's back button for minutes on end.  Leo
 warned about (the player's window was 1467x824).  So a run first sets the
 game to 1920x1080 itself, the way 首页「游戏视窗大小」「调整」 does, and
 warns only when that cannot be done (a screen smaller than 1920x1080).
+
+Leo 2026-12-09 asked for the other half of that: 「游戏任意窗口大小都能跑」.
+Templates are scaled from the client size
+(``src/utils/template_resolution.py``) and a window shorter than 1080p is now
+read enlarged to 1080p (``BaseBD2Task._ocr_enlargement``), so any 16:9 window
+at 1280x720 or larger is run as the player has it.  A smaller or non-16:9
+picture is still set to 1920x1080 first, and warned about when that cannot be
+done.
 
 A player on 2026-11-27: 「开自动会自己把窗口变成全屏，能不能窗口」.  On a
 1920x1080 screen a framed 1920x1080 window does not fit above the taskbar,
@@ -33,6 +41,11 @@ import time
 from pathlib import Path
 
 SUPPORTED_SIZES = ((1920, 1080), (2560, 1440), (3840, 2160))
+# Any 16:9 window from this size up runs as the player has it: templates are
+# scaled from the client size and text is read enlarged to 1080p.
+MIN_WIDTH = 1280
+MIN_HEIGHT = 720
+ASPECT_TOLERANCE = 0.02
 # The smallest supported size: the one most screens fit, and it takes the
 # least of the screen from a player who wanted a small window.
 FIX_SIZE = (1920, 1080)
@@ -145,6 +158,26 @@ def supported(width: int, height: int) -> bool:
     )
 
 
+def usable(width: int, height: int) -> bool:
+    """A window the tool runs in as it is: any 16:9 one from 1280x720 up.
+
+    The three ``SUPPORTED_SIZES`` are the ones with a template set calibrated
+    on them, but recognition is not limited to them any more: templates scale
+    from the client size (``src/utils/template_resolution.py``) and a picture
+    shorter than 1080p is read enlarged to 1080p
+    (``BaseBD2Task._ocr_enlargement``).  Smaller or non-16:9 pictures are
+    still set to 1920x1080 before a run.
+    """
+    try:
+        width = int(width)
+        height = int(height)
+    except (TypeError, ValueError):
+        return False
+    if width < MIN_WIDTH or height < MIN_HEIGHT:
+        return False
+    return abs(width / height - 16 / 9) <= ASPECT_TOLERANCE
+
+
 def current_size(executor) -> tuple[int, int] | None:
     """The game's client size, None while no game window is known."""
     manager = getattr(executor, "device_manager", None)
@@ -180,6 +213,14 @@ def unsupported_size(executor) -> tuple[int, int] | None:
     return size
 
 
+def unusable_size(executor) -> tuple[int, int] | None:
+    """The game's size when a run should resize it first, else None."""
+    size = current_size(executor)
+    if size is None or usable(*size):
+        return None
+    return size
+
+
 def stream_hint(size: tuple[int, int]) -> str:
     """For a game that is not 16:9: a stream to a tablet or phone turns the
     PC screen into that device's shape, and the game with it (player v0.4.26
@@ -197,7 +238,7 @@ def stream_hint(size: tuple[int, int]) -> str:
 
 def message(size: tuple[int, int], reason: str = "") -> str:
     head = (
-        f"游戏画面是 {size[0]}×{size[1]}，不是 1920×1080、2560×1440、3840×2160，"
+        f"游戏画面是 {size[0]}×{size[1]}，不是 16:9 的 1280×720 以上，"
         "很容易认不准、卡住，任务很可能失败。"
     ) + stream_hint(size)
     if "窗口模式" in reason:
@@ -207,8 +248,8 @@ def message(size: tuple[int, int], reason: str = "") -> str:
         return f"{head}没能自动调成 1920×1080：{reason}这次照常执行。"
     why = f"没能自动调成 1920×1080（{reason}）。" if reason else ""
     return (
-        f"{head}{why}建议把游戏改成全屏，或在首页「游戏视窗大小」"
-        "按「调整」。这次照常执行。"
+        f"{head}{why}请在首页「游戏视窗大小」按「调整」，或在游戏里把画面"
+        "设成 16:9 的 1280×720 以上。这次照常执行。"
     )
 
 
@@ -277,12 +318,12 @@ def _refresh_capture(executor) -> None:
             pass
 
 
-def _wait_for_supported(executor, sleep, monotonic) -> bool:
+def _wait_for_usable(executor, sleep, monotonic) -> bool:
     deadline = monotonic() + FIX_SETTLE_SECONDS
     while True:
         _refresh_capture(executor)
         size = current_size(executor)
-        if size is not None and supported(*size):
+        if size is not None and usable(*size):
             return True
         if monotonic() >= deadline:
             return False
@@ -301,12 +342,15 @@ NOTICE_KEY = "画面大小提醒"
 
 
 def fix_or_warn(task, *, resize=None, sleep=time.sleep, monotonic=time.monotonic) -> bool:
-    """Before a run: set an untested game size to 1920x1080, else tell the user.
+    """Before a run: set a too-small or non-16:9 picture to 1920x1080, else
+    tell the user.
 
-    True when the game is still at an untested size; the run goes on either way.
+    A 16:9 window from 1280x720 up is left exactly as the player has it
+    (``usable``).  True when the game is still at a size that was not fixed;
+    the run goes on either way.
     """
     executor = getattr(task, "executor", None)
-    size = unsupported_size(executor)
+    size = unusable_size(executor)
     if size is None:
         return False
     now = monotonic()
@@ -315,7 +359,7 @@ def fix_or_warn(task, *, resize=None, sleep=time.sleep, monotonic=time.monotonic
     else:
         reason = (resize or resize_to_fix)(executor)
     if not reason:
-        if _wait_for_supported(executor, sleep, monotonic):
+        if _wait_for_usable(executor, sleep, monotonic):
             text = fixed_message(size, bool(_to_restore.get("borderless")))
             task.info_set(NOTICE_KEY, text)
             task.log_info(text, notify=True)

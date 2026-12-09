@@ -826,6 +826,23 @@ def _click_caption(target: int) -> bool:
         return False
 
 
+@contextlib.contextmanager
+def _real_cursor(interaction):
+    """The real system cursor for one action that has to be a real press.
+
+    The fake pointer (``src/utils/fake_cursor.py``) is unhooked for the body,
+    so the game reads the cursor the real press is made with, and hooked again
+    afterwards.  Nothing of the player's input is held meanwhile: this mode
+    never takes the mouse.
+    """
+    enter = getattr(interaction, "real_cursor", None)
+    if callable(enter):
+        with enter():
+            yield
+    else:
+        yield
+
+
 class BaseBD2Task(BaseTask):
     DEFAULT_MOVE = False
     # Daily/weekly tasks set this: a run that returns False then brings the
@@ -1189,6 +1206,54 @@ class BaseBD2Task(BaseTask):
         self.info_set("截图文件", str(output_path))
         return output_path
 
+    def _ocr_enlargement(self, frame) -> float:
+        """How much a game window shorter than 1080p is enlarged before a read.
+
+        Every reference coordinate here is calibrated on 1920x1080, and a small
+        window's letters are smaller than the reader was tuned for: 跑图's
+        cartridge numbers were never found in a 1467x824 window (player
+        2026-10-09).  ok-script's own ``resize_image`` only ever shrinks
+        (``target_height``), so the enlargement is done here; 1080p and larger
+        windows are read as captured (``ocr_size.READ_HEIGHT``, never shrunk
+        first — a frame shrunk to 720 high read 戰鬥 as 戰門).
+
+        Only the whole game picture is enlarged: a crop a caller cut itself
+        (a panel, a ring) is read at the size it chose, and a small box that
+        reads nothing still gets ``ocr_reread``'s own 2×/3× attempts.
+        """
+        try:
+            height = int(frame.shape[0])
+            whole = int(getattr(self, "height", 0) or 0)
+        except Exception:
+            return 1.0
+        if whole and abs(height - whole) > 2:
+            return 1.0
+        if 0 < height < 1080:
+            return 1080 / height
+        return 1.0
+
+    def _ocr_enlarged(self, args, kwargs, frame, scale: float):
+        """Read the frame enlarged ``scale`` times; the boxes come back on the
+        frame as captured."""
+        enlarged = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        call = dict(kwargs, frame=enlarged)
+        box = call.get("box")
+        if box is not None and not isinstance(box, str):
+            call["box"] = Box(
+                round(float(box.x) * scale),
+                round(float(box.y) * scale),
+                max(1, round(float(box.width) * scale)),
+                max(1, round(float(box.height) * scale)),
+                name=getattr(box, "name", None),
+            )
+        found = list(super().ocr(*args, **call) or [])
+        for item in found:
+            item.x = int(round(float(item.x) / scale))
+            item.y = int(round(float(item.y) / scale))
+            item.width = max(1, int(round(float(item.width) / scale)))
+            item.height = max(1, int(round(float(item.height) / scale)))
+        return found
+
     def ocr(self, *args, reread: bool = True, **kwargs):
         """ok-script's OCR; a small box that read nothing is read again.
 
@@ -1203,7 +1268,17 @@ class BaseBD2Task(BaseTask):
         a frame shrunk to 720 high read 戰鬥 as 戰門.
         """
         kwargs["target_height"] = ocr_size.READ_HEIGHT
-        boxes = super().ocr(*args, **kwargs)
+        frame = kwargs.get("frame")
+        if frame is None:
+            try:
+                frame = self.executor.frame
+            except Exception:
+                frame = None
+        scale = self._ocr_enlargement(frame)
+        if scale != 1.0 and frame is not None:
+            boxes = self._ocr_enlarged(args, kwargs, frame, scale)
+        else:
+            boxes = super().ocr(*args, **kwargs)
         if not reread or args or ocr_reread.trusted(boxes):
             return boxes
         frame = kwargs.get("frame")
@@ -1321,6 +1396,8 @@ class BaseBD2Task(BaseTask):
 
         if getattr(self, "player_plays_along", False):
             return 0.0  # the player plays along (推剧情 waits in its own way)
+        if self._fake_pointer():
+            return 0.0  # the player's mouse never moves the game's pointer
         if mouse_guard.mouse_quiet(self._mouse_button_held()):
             return 0.0
         started = time.monotonic()
@@ -1866,6 +1943,15 @@ class BaseBD2Task(BaseTask):
         dragged = []
         refused: list[str] = []
 
+        if self._fake_pointer():
+            # 假光标：玩家的鼠标完全不动。拖动和点击一样发给游戏窗口，游戏读到
+            # 的是工具写进它进程里的坐标；发不出去时才退回真鼠标拖动。
+            if self._post_drag(start, end, duration):
+                self.drag_refused_why = ""
+                self.info_set("拖动", "后台拖动（不移动鼠标）")
+                self.sleep(after_sleep)
+                return True
+
         def action():
             import win32api
             import win32con
@@ -1897,18 +1983,19 @@ class BaseBD2Task(BaseTask):
                 return
             dragged.append(True)
             steps = max(6, round(duration / 0.03))
-            win32api.SetCursorPos(start_abs)
-            time.sleep(0.03)
-            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-            try:
-                for index in range(1, steps + 1):
-                    ratio = index / steps
-                    x = round(start_abs[0] + (end_abs[0] - start_abs[0]) * ratio)
-                    y = round(start_abs[1] + (end_abs[1] - start_abs[1]) * ratio)
-                    win32api.SetCursorPos((x, y))
-                    time.sleep(duration / steps)
-            finally:
-                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            with _real_cursor(interaction):
+                win32api.SetCursorPos(start_abs)
+                time.sleep(0.03)
+                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                try:
+                    for index in range(1, steps + 1):
+                        ratio = index / steps
+                        x = round(start_abs[0] + (end_abs[0] - start_abs[0]) * ratio)
+                        y = round(start_abs[1] + (end_abs[1] - start_abs[1]) * ratio)
+                        win32api.SetCursorPos((x, y))
+                        time.sleep(duration / steps)
+                finally:
+                    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
         from src.utils import game_status_bar
 
@@ -2021,15 +2108,16 @@ class BaseBD2Task(BaseTask):
             point = capture.get_abs_cords(x, y)
             if not self._point_on_game(point):
                 return
-            win32api.SetCursorPos(point)
-            time.sleep(SCROLL_POINTER_SETTLE_SECONDS)
-            delta = win32con.WHEEL_DELTA if notches > 0 else -win32con.WHEEL_DELTA
-            for index in range(abs(int(notches))):
-                win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, delta, 0)
-                turned.append(True)
-                if index + 1 < abs(int(notches)):
-                    time.sleep(max(0.0, float(interval)))
-            time.sleep(SCROLL_POINTER_SETTLE_SECONDS)
+            with _real_cursor(interaction):
+                win32api.SetCursorPos(point)
+                time.sleep(SCROLL_POINTER_SETTLE_SECONDS)
+                delta = win32con.WHEEL_DELTA if notches > 0 else -win32con.WHEEL_DELTA
+                for index in range(abs(int(notches))):
+                    win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, delta, 0)
+                    turned.append(True)
+                    if index + 1 < abs(int(notches)):
+                        time.sleep(max(0.0, float(interval)))
+                time.sleep(SCROLL_POINTER_SETTLE_SECONDS)
 
         self.operate(_front_given_back(self, action, pin=False), block=True, restore_cursor=True)
         if turned:
@@ -2062,6 +2150,32 @@ class BaseBD2Task(BaseTask):
             return bool(root) and win32process.GetWindowThreadProcessId(root)[1] in ours
         except Exception:
             return False
+
+    def _fake_pointer(self) -> bool:
+        """The game reads a pointer the tool writes into it
+        (``src/utils/fake_cursor.py``): the player's cursor is not used and
+        must not be moved."""
+        interaction = getattr(self.executor, "interaction", None)
+        return bool(getattr(interaction, "fake_cursor_active", False))
+
+    def _point_game_pointer(self, point, interaction=None) -> None:
+        """Put the game's pointer on a screen point.
+
+        With the fake pointer (``src/utils/fake_cursor.py``) the point is
+        written into the game and the player's cursor is not touched; without
+        it, this is the real ``SetCursorPos`` as before.
+        """
+        point = (int(point[0]), int(point[1]))
+        interaction = interaction if interaction is not None else getattr(
+            self.executor, "interaction", None
+        )
+        pointer = getattr(interaction, "point", None)
+        if callable(pointer):
+            pointer(*point)
+            return
+        import win32api
+
+        win32api.SetCursorPos(point)
 
     def _game_window_handles(self) -> set[int]:
         interaction = getattr(self.executor, "interaction", None)
@@ -2134,13 +2248,14 @@ class BaseBD2Task(BaseTask):
             if not self._point_on_game(point):
                 refused.append(f"要点的地方被{_window_at_words(point)}盖住（屏幕 {point[0]},{point[1]}）")
                 return
-            win32api.SetCursorPos(point)
-            time.sleep(0.03)
-            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-            try:
-                time.sleep(REAL_CLICK_DOWN_SECONDS)
-            finally:
-                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            with _real_cursor(interaction):
+                win32api.SetCursorPos(point)
+                time.sleep(0.03)
+                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                try:
+                    time.sleep(REAL_CLICK_DOWN_SECONDS)
+                finally:
+                    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
             time.sleep(0.05)
             pressed.append(point)
 
@@ -2465,7 +2580,7 @@ class BaseBD2Task(BaseTask):
             capture = getattr(interaction, "capture", None)
             pointed = capture is not None and hasattr(capture, "get_abs_cords")
             if pointed:
-                win32api.SetCursorPos(capture.get_abs_cords(x, y))
+                self._point_game_pointer(capture.get_abs_cords(x, y), interaction)
                 time.sleep(SCROLL_POINTER_SETTLE_SECONDS)
             for index in range(wheel_count):
                 interaction.scroll(x, y, int(scroll_amount))

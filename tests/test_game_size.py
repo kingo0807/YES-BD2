@@ -1,9 +1,14 @@
-"""Daily and weekly runs fix a game size the tool was not tested on.
+"""A run leaves any 16:9 window of 1280x720 or more as the player has it.
 
 A player on 2026-10-09 ran the game in a 1467x824 window: 跑图 slid the
 cartridge bar and clicked the map's back button for minutes on end.  Leo
-first chose 「提醒但照跑」, then asked for it to be solved: a run sets the
-game to 1920x1080 first and warns only when that cannot be done.
+first chose 「提醒但照跑」, then asked for it to be solved: a run set the
+game to 1920x1080 first and warned only when that could not be done.
+
+Leo 2026-12-09 asked for the other half: 「游戏任意窗口大小都能跑」.  Any
+16:9 window from 1280x720 up is run as it is now (templates scale from the
+client size, a shorter picture is read enlarged to 1080p); only a smaller or
+non-16:9 picture is set to 1920x1080 first.
 """
 
 import sys
@@ -118,6 +123,32 @@ class GameSizeTest(unittest.TestCase):
             with self.subTest(size=size):
                 self.assertFalse(game_size.supported(*size))
 
+    def test_any_16_9_window_from_720p_is_usable(self):
+        # Leo 2026-12-09 「游戏任意窗口大小都能跑」.
+        for size in ((1280, 720), (1366, 768), (1467, 824), (1600, 900), (2560, 1440)):
+            with self.subTest(size=size):
+                self.assertTrue(game_size.usable(*size))
+
+    def test_smaller_or_not_16_9_is_not_usable(self):
+        for size in ((1024, 600), (960, 540), (1280, 800), (1680, 1050), (0, 0)):
+            with self.subTest(size=size):
+                self.assertFalse(game_size.usable(*size))
+
+    def test_a_usable_window_is_run_as_the_player_has_it(self):
+        for size in ((1280, 720), (1600, 900), (1467, 824)):
+            with self.subTest(size=size):
+                reset()
+                found = executor(*size)
+                resize = resizes_to(found)
+                task = Recorder(found)
+                clock = Clock()
+                self.assertFalse(
+                    game_size.fix_or_warn(task, resize=resize, sleep=clock.sleep, monotonic=clock)
+                )
+                self.assertEqual([], resize.calls)
+                self.assertEqual({}, task.info)
+                self.assertEqual([], task.warnings)
+
     def test_no_game_window_is_left_alone(self):
         self.assertIsNone(game_size.unsupported_size(None))
         manager = SimpleNamespace(
@@ -145,8 +176,8 @@ class GameSizeTest(unittest.TestCase):
         self.assertEqual([], resize.calls)
         self.assertEqual({}, task.info)
 
-    def test_untested_size_is_set_to_1920x1080(self):
-        found = executor(1467, 824)
+    def test_too_small_size_is_set_to_1920x1080(self):
+        found = executor(1024, 600)
         resize = resizes_to(found)
         task = Recorder(found)
         clock = Clock()
@@ -154,27 +185,27 @@ class GameSizeTest(unittest.TestCase):
             game_size.fix_or_warn(task, resize=resize, sleep=clock.sleep, monotonic=clock)
         )
         self.assertEqual([found], resize.calls)
-        self.assertIn("1467×824", task.info[game_size.NOTICE_KEY])
+        self.assertIn("1024×600", task.info[game_size.NOTICE_KEY])
         self.assertIn("已自动调成 1920×1080", task.info[game_size.NOTICE_KEY])
         self.assertEqual([True], [notify for _text, notify in task.infos])
         self.assertEqual([], task.warnings)
 
     def test_resize_refused_warns_with_the_reason(self):
-        found = executor(1600, 900)
+        found = executor(1024, 600)
         reason = "当前显示器无法容纳 1920 × 1080 游戏客户区。"
-        resize = resizes_to(found, size=(1600, 900), reason=reason)
+        resize = resizes_to(found, size=(1024, 600), reason=reason)
         task = Recorder(found)
         clock = Clock()
         self.assertTrue(
             game_size.fix_or_warn(task, resize=resize, sleep=clock.sleep, monotonic=clock)
         )
         text = task.info[game_size.NOTICE_KEY]
-        self.assertIn("1600×900", text)
+        self.assertIn("1024×600", text)
         # Leo 2026-11-05: players do not know what 「工具测过」 means.
         self.assertIn("很可能失败", text)
         self.assertNotIn("测过", text)
         self.assertIn("无法容纳", text)
-        self.assertIn("全屏", text)
+        self.assertIn("1280×720", text)
         self.assertEqual([True], [notify for _text, notify in task.warnings])
 
     def test_game_fullscreen_reason_does_not_advise_fullscreen(self):
@@ -196,20 +227,20 @@ class GameSizeTest(unittest.TestCase):
         self.assertNotIn("建议把游戏改成全屏", text)
 
     def test_resize_that_does_not_take_warns(self):
-        found = executor(1467, 824)
-        resize = resizes_to(found, size=(1467, 824))
+        found = executor(1024, 600)
+        resize = resizes_to(found, size=(1024, 600))
         task = Recorder(found)
         clock = Clock()
         self.assertTrue(
             game_size.fix_or_warn(task, resize=resize, sleep=clock.sleep, monotonic=clock)
         )
-        self.assertIn("调整后画面是 1467×824", task.info[game_size.NOTICE_KEY])
+        self.assertIn("调整后画面是 1024×600", task.info[game_size.NOTICE_KEY])
         # It waited for the picture to follow before giving up.
         self.assertGreaterEqual(clock.now, 1000.0 + game_size.FIX_SETTLE_SECONDS)
 
     def test_the_new_size_is_read_from_a_new_frame(self):
         # Audit #65: the capture kept the old size until a frame was taken.
-        found = executor(1467, 824)
+        found = executor(1024, 600)
         method = found.device_manager.capture_method
         frames = []
 
@@ -218,7 +249,7 @@ class GameSizeTest(unittest.TestCase):
             method.width, method.height = window_now
 
         method.get_frame = get_frame
-        window_now = (1467, 824)
+        window_now = (1024, 600)
 
         def resize(_executor):
             nonlocal window_now
@@ -235,8 +266,8 @@ class GameSizeTest(unittest.TestCase):
         self.assertLess(clock.now, 1000.0 + game_size.FIX_SETTLE_SECONDS)
 
     def test_failed_resize_is_not_retried_for_each_child(self):
-        found = executor(1600, 900)
-        resize = resizes_to(found, size=(1600, 900), reason="窗口无法容纳")
+        found = executor(1024, 600)
+        resize = resizes_to(found, size=(1024, 600), reason="窗口无法容纳")
         clock = Clock()
         game_size.fix_or_warn(Recorder(found), resize=resize, sleep=clock.sleep, monotonic=clock)
         second = Recorder(found)
@@ -251,7 +282,7 @@ class GameSizeTest(unittest.TestCase):
     def test_resize_uses_the_home_page_resizer_without_the_running_check(self):
         resizer = mock.Mock()
         fake = SimpleNamespace(resize_game_window=resizer)
-        found = executor(1467, 824)
+        found = executor(1024, 600)
         with mock.patch.dict(sys.modules, {"src.ui.manual_resolution": fake}):
             self.assertEqual("", game_size.resize_to_fix(found))
             resizer.side_effect = RuntimeError("游戏窗口已最小化，请先恢复窗口。")
@@ -287,7 +318,7 @@ class PutBackAfterRunTest(unittest.TestCase):
         self.assertIn("改回原来的大小", task.info[game_size.NOTICE_KEY])
 
     def test_notice_says_it_covers_the_screen_for_now_and_is_put_back(self):
-        found = executor(1600, 900)
+        found = executor(1024, 600)
         put_back = PutBack()
         task = Recorder(found)
         clock = Clock()
@@ -300,7 +331,7 @@ class PutBackAfterRunTest(unittest.TestCase):
         self.assertIn("跑完会改回原来的窗口", text)
 
     def test_a_framed_resize_does_not_mention_covering_the_screen(self):
-        found = executor(1600, 900)
+        found = executor(1024, 600)
         task = Recorder(found)
         clock = Clock()
         with game_size.fixed_for_run(
@@ -312,7 +343,7 @@ class PutBackAfterRunTest(unittest.TestCase):
         self.assertIn("跑完会改回原来的窗口", text)
 
     def test_put_back_after_a_stop_or_error_too(self):
-        found = executor(1600, 900)
+        found = executor(1024, 600)
         put_back = PutBack()
 
         def stopped():
@@ -330,7 +361,7 @@ class PutBackAfterRunTest(unittest.TestCase):
 
     def test_only_the_run_that_resized_puts_it_back(self):
         # 一键日常's children find the size fixed and leave the window alone.
-        found = executor(1600, 900)
+        found = executor(1024, 600)
         put_back = PutBack()
         resize = remembering(found)
         child_put_back = PutBack()
@@ -346,21 +377,21 @@ class PutBackAfterRunTest(unittest.TestCase):
         self.assertEqual(1, len(put_back.entries))
 
     def test_window_that_could_not_be_put_back_is_logged_not_raised(self):
-        found = executor(1600, 900)
+        found = executor(1024, 600)
         task = self._run(found, remembering(found), PutBack(why="游戏窗口已经关了"))
         self.assertIn("没有改回原来的大小", task.infos[-1][0])
         self.assertIn("游戏窗口已经关了", task.infos[-1][0])
 
     def test_failed_resize_has_nothing_to_put_back(self):
-        found = executor(1600, 900)
+        found = executor(1024, 600)
         put_back = PutBack()
-        self._run(found, resizes_to(found, size=(1600, 900), reason="无法容纳"), put_back)
+        self._run(found, resizes_to(found, size=(1024, 600), reason="无法容纳"), put_back)
         self.assertEqual([], put_back.entries)
 
     def test_put_back_before_the_game_is_closed_happens_once(self):
         # 做完关闭游戏: the window goes back before the game closes, while it
         # still exists; the end of the run then has nothing left to do.
-        found = executor(1600, 900)
+        found = executor(1024, 600)
         put_back = PutBack()
         self._run(
             found, remembering(found), put_back,
@@ -397,7 +428,7 @@ class PutBackAfterRunTest(unittest.TestCase):
         restorer.assert_called_with("manager", "result")
 
     def test_resize_to_fix_remembers_a_changed_window_only(self):
-        found = executor(1600, 900)
+        found = executor(1024, 600)
         changed = SimpleNamespace(changed=True, borderless=True)
         fake = SimpleNamespace(resize_game_window=mock.Mock(return_value=changed))
         with mock.patch.dict(sys.modules, {"src.ui.manual_resolution": fake}):
@@ -454,8 +485,8 @@ class GuardedRunTest(unittest.TestCase):
 
         return Task()
 
-    def test_untested_size_is_fixed_before_the_run(self):
-        task = self._task((1467, 824))
+    def test_too_small_size_is_fixed_before_the_run(self):
+        task = self._task((1024, 600))
         resize = resizes_to(task.executor)
         with mock.patch.object(game_size, "resize_to_fix", resize):
             self.assertTrue(task.run())
@@ -488,8 +519,8 @@ class GuardedRunTest(unittest.TestCase):
         self.assertEqual(1, len(put_back.entries))
 
     def test_unfixable_size_warns_and_still_runs(self):
-        task = self._task((1366, 768))
-        resize = resizes_to(task.executor, size=(1366, 768), reason="当前显示器无法容纳")
+        task = self._task((960, 540))
+        resize = resizes_to(task.executor, size=(960, 540), reason="当前显示器无法容纳")
         with mock.patch.object(game_size, "resize_to_fix", resize):
             self.assertTrue(task.run())
         self.assertEqual(1, task.ran)
@@ -520,7 +551,7 @@ class BatchTest(unittest.TestCase):
         except ImportError as exc:  # pragma: no cover - Windows-only imports
             self.skipTest(str(exc))
 
-        found = executor(1600, 900)
+        found = executor(1024, 600)
 
         class Batch(DailyBatchTask):
             executor = found

@@ -1,3 +1,4 @@
+import contextlib
 import ctypes
 import threading
 import time
@@ -9,6 +10,8 @@ import win32gui
 from ok.device.intercation import INPUT, MOUSEINPUT, PostMessageInteraction, SendInput
 from ok.util.logger import Logger
 from win32api import GetCursorPos, SetCursorPos
+
+from src.utils import fake_cursor
 
 logger = Logger.get_logger(__name__)
 
@@ -49,10 +52,62 @@ class BD2Interaction(PostMessageInteraction):
         self._input_lock = threading.RLock()
         self.user32 = ctypes.windll.user32
         self._activate_required = True
+        self._fake = fake_cursor.FakeCursor()
+        self._fake_enabled = fake_cursor.enabled()
         self.hwnd_window.visible_monitors.append(self)
 
     def on_visible(self, visible):
         self._activate_required = not visible
+
+    def on_destroy(self):
+        # The game must read the real cursor again once the tool is gone.
+        self._fake.detach()
+
+    def _game_hwnd(self) -> int:
+        window = getattr(self, "hwnd_window", None)
+        return int(getattr(window, "hwnd", 0) or 0)
+
+    def _fake_ready(self) -> bool:
+        """The game reads a pointer this tool writes into it, so the system
+        cursor can stay wherever the player left it."""
+        if not self._fake_enabled:
+            return False
+        if self._fake.active:
+            return True
+        return self._fake.attach(self._game_hwnd())
+
+    @property
+    def fake_cursor_active(self) -> bool:
+        return self._fake.active
+
+    def background_click_enabled(self) -> bool:
+        """Read by ``BaseBD2Task.operate_click``: with the fake pointer nothing
+        of the player's input has to be held and no cursor has to be put back."""
+        return self._fake_ready()
+
+    def point(self, x: int, y: int) -> None:
+        """Put the game's pointer at screen (x, y) — the real cursor stays."""
+        if self._fake_ready() and self._fake.move(int(x), int(y)):
+            return
+        try:
+            SetCursorPos((int(x), int(y)))
+        except Exception as exc:
+            logger.debug(f"SetCursorPos 失败：{exc}")
+
+    @contextlib.contextmanager
+    def real_cursor(self):
+        """The real system cursor for one action that has to be a real press
+        (a real wheel, a real drag, a real click after a remote stream).
+
+        The fake pointer is unhooked for the body, so the game reads the real
+        cursor the action is made with, and hooked again afterwards.
+        """
+        resumed = self._fake.suspend()
+        try:
+            yield
+        finally:
+            if resumed:
+                self._fake.attach(self._game_hwnd())
 
     def scroll(self, x, y, scroll_amount):
         with self._input_lock:
@@ -78,11 +133,18 @@ class BD2Interaction(PostMessageInteraction):
         cursor follows the posted messages (the game samples it), no real
         button press, cursor restored afterwards.  Client coordinates."""
         with self._input_lock:
-            old = GetCursorPos()
+            fake = self._fake_ready()
+            old = None if fake else GetCursorPos()
             held = None  # where the button went down and is not up yet
+
+            def place(x, y):
+                abs_x, abs_y = self.capture.get_abs_cords(x, y)
+                if not fake or not self._fake.move(int(abs_x), int(abs_y)):
+                    SetCursorPos((int(abs_x), int(abs_y)))
+
             try:
                 self.post(win32con.WM_MOUSEMOVE, 0, win32api.MAKELONG(x1, y1))
-                SetCursorPos(self.capture.get_abs_cords(x1, y1))
+                place(x1, y1)
                 time.sleep(0.03)
                 self.post(win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, win32api.MAKELONG(x1, y1))
                 held = (x1, y1)
@@ -90,7 +152,7 @@ class BD2Interaction(PostMessageInteraction):
                 for index in range(1, steps + 1):
                     x = round(x1 + (x2 - x1) * index / steps)
                     y = round(y1 + (y2 - y1) * index / steps)
-                    SetCursorPos(self.capture.get_abs_cords(x, y))
+                    place(x, y)
                     self.post(win32con.WM_MOUSEMOVE, win32con.MK_LBUTTON, win32api.MAKELONG(x, y))
                     held = (x, y)
                     time.sleep(duration / steps)
@@ -107,10 +169,11 @@ class BD2Interaction(PostMessageInteraction):
                         # 「失败后」 keeps this cleanup line from standing as the step's reason.
                         logger.warning(f"失败后放开左键也出错，游戏里左键可能还按着：{exc!r}")
                 time.sleep(0.03)
-                try:
-                    SetCursorPos(old)
-                except Exception:
-                    pass
+                if old is not None:
+                    try:
+                        SetCursorPos(old)
+                    except Exception:
+                        pass
 
     def _target_hwnd_at(self, abs_x, abs_y, fallback_hwnd):
         for hwnd_info in getattr(self.hwnd_window, "hwnds", []):
@@ -148,7 +211,8 @@ class BD2Interaction(PostMessageInteraction):
                 if should_restore:
                     self.cursor_position = GetCursorPos()
                 abs_x, abs_y = self.capture.get_abs_cords(x, y)
-                SetCursorPos((abs_x, abs_y))
+                if not self._fake_ready() or not self._fake.move(int(abs_x), int(abs_y)):
+                    SetCursorPos((abs_x, abs_y))
                 time.sleep(0.025)
 
             click_pos = win32api.MAKELONG(x, y)
@@ -243,6 +307,10 @@ class BD2Interaction(PostMessageInteraction):
     def _restore_cursor(self):
         if _in_clone():
             return  # nobody else uses the clone's cursor; leave it on the target
+        if self._fake.active:
+            return  # the real cursor was never moved
+        if not self.cursor_position:
+            return
         time.sleep(0.025)
         try:
             SetCursorPos(self.cursor_position)
@@ -255,8 +323,14 @@ class BD2Interaction(PostMessageInteraction):
         buttons still work, src/utils/mouse_guard), else BlockInput."""
         from src.utils import mouse_guard
 
-        held = mouse_guard.start(self.cursor_position)
         self._blocks = getattr(self, "_blocks", [])
+        if self._fake_ready():
+            # The fake pointer is written into the game; the player's own
+            # mouse cannot move it, so nothing has to be held.
+            self._blocks.append(None)
+            return
+
+        held = mouse_guard.start(self.cursor_position)
         self._blocks.append(held)
         if not held:
             self.user32.BlockInput(True)
@@ -266,6 +340,8 @@ class BD2Interaction(PostMessageInteraction):
 
         blocks = getattr(self, "_blocks", [])
         held = blocks.pop() if blocks else False
+        if held is None:
+            return  # block_input held nothing
         if held:
             mouse_guard.stop()
         else:
