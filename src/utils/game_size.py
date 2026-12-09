@@ -66,30 +66,84 @@ _to_restore: dict = {}
 _restore_ids = itertools.count(1)
 
 # The size the player last set with 首页「游戏视窗大小」「调整」; a PC setting,
-# shared by every game account.
+# shared by every game account.  The same file keeps the window position
+# (AALC's 「窗口位置」) and whether a new game window is resized on its own
+# (AALC's 「自动窗口设置」), so one file holds the whole window setup.
 SAVED_SIZE_FILE = Path(__file__).resolve().parents[2] / "configs" / "game_window_size.json"
+
+# Where a resize puts the game window; "free" keeps the top-left corner the
+# player dragged it to (Leo 2026-12-04 「我主要是想移动一下窗口到左边」).
+POSITIONS = ("free", "left_top", "left_bottom", "right_top", "right_bottom", "center")
+DEFAULT_POSITION = "free"
+# Why a too-small picture was not fixed when 自动调整 is off.
+AUTO_OFF_REASON = "「自动调整窗口」关着。"
+
+
+def _saved() -> dict:
+    """The window setup last chosen on 首页 ({} when the file is missing/broken)."""
+    try:
+        data = json.loads(SAVED_SIZE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_saved(data: dict) -> None:
+    try:
+        SAVED_SIZE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SAVED_SIZE_FILE.write_text(json.dumps(data), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def saved_size() -> tuple[int, int] | None:
     """The size last set with 「调整」, None when none was (or the file is broken)."""
     try:
-        saved = json.loads(SAVED_SIZE_FILE.read_text(encoding="utf-8"))
-        width, height = (int(value) for value in saved["size"])
-    except (OSError, ValueError, TypeError, KeyError):
+        width, height = (int(value) for value in _saved()["size"])
+    except (TypeError, ValueError, KeyError):
         return None
-    return (width, height) if supported(width, height) else None
+    return (width, height) if usable(width, height) else None
 
 
 def remember_size(size: tuple[int, int]) -> None:
     """Keep ``size`` for the next game window and the next tool start."""
     width, height = int(size[0]), int(size[1])
-    if not supported(width, height) or saved_size() == (width, height):
+    if not usable(width, height) or saved_size() == (width, height):
         return
-    try:
-        SAVED_SIZE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        SAVED_SIZE_FILE.write_text(json.dumps({"size": [width, height]}), encoding="utf-8")
-    except OSError:
-        pass
+    data = _saved()
+    data["size"] = [width, height]
+    _write_saved(data)
+
+
+def saved_position() -> str:
+    """Where 「调整」 puts the window: one of ``POSITIONS`` (AALC's 窗口位置)."""
+    value = str(_saved().get("position") or DEFAULT_POSITION)
+    return value if value in POSITIONS else DEFAULT_POSITION
+
+
+def remember_position(position: str) -> None:
+    if position not in POSITIONS or saved_position() == position:
+        return
+    data = _saved()
+    data["position"] = position
+    _write_saved(data)
+
+
+def auto_resize() -> bool:
+    """False when 自动调整 is off: nothing resizes the game window on its own.
+
+    The 「调整」 button still works, it is the player asking for it.
+    """
+    return bool(_saved().get("auto", True))
+
+
+def remember_auto(enabled: bool) -> None:
+    enabled = bool(enabled)
+    if auto_resize() == enabled:
+        return
+    data = _saved()
+    data["auto"] = enabled
+    _write_saved(data)
 
 
 class SavedSizeWatch:
@@ -279,7 +333,10 @@ def resize_to_fix(executor) -> str:
     try:
         # executor=None: this runs at the start of the run itself, before it
         # clicks anything, so the 「任务正在运行」 check does not apply.
-        result = resize_game_window(manager, FIX_SIZE, executor=None)
+        # 首页选的窗口位置也照用，跑完 put_back 会把原来的位置还回去。
+        result = resize_game_window(
+            manager, FIX_SIZE, executor=None, position=saved_position()
+        )
     except Exception as exc:
         return str(exc) or type(exc).__name__
     if getattr(result, "changed", False):
@@ -353,6 +410,12 @@ def fix_or_warn(task, *, resize=None, sleep=time.sleep, monotonic=time.monotonic
     size = unusable_size(executor)
     if size is None:
         return False
+    if not auto_resize():
+        # 首页「自动调整窗口」关着：不碰玩家的窗口，只提醒一次为什么可能认不准。
+        text = message(size, AUTO_OFF_REASON)
+        task.info_set(NOTICE_KEY, text)
+        task.log_warning(text, notify=should_notify())
+        return True
     now = monotonic()
     if _last_failed_fix["at"] and now - _last_failed_fix["at"] < NOTIFY_GAP_SECONDS:
         reason = _last_failed_fix.get("reason", "")

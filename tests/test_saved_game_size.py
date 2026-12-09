@@ -41,14 +41,41 @@ class SavedSizeFileTest(_SavedFile):
         game_size.remember_size((3840, 2160))
         self.assertEqual((3840, 2160), game_size.saved_size())
 
-    def test_untested_sizes_are_not_kept(self):
+    def test_the_window_position_is_kept_beside_the_size(self):
+        self.assertEqual("free", game_size.saved_position())
+        game_size.remember_size((1920, 1080))
+        game_size.remember_position("right_bottom")
+        self.assertEqual("right_bottom", game_size.saved_position())
+        # A second setting does not lose the first one.
+        self.assertEqual((1920, 1080), game_size.saved_size())
+        game_size.remember_position("nowhere")
+        self.assertEqual("right_bottom", game_size.saved_position())
+
+    def test_auto_resize_is_on_until_it_is_turned_off(self):
+        self.assertTrue(game_size.auto_resize())
+        game_size.remember_position("center")
+        game_size.remember_auto(False)
+        self.assertFalse(game_size.auto_resize())
+        self.assertEqual("center", game_size.saved_position())
+        game_size.remember_auto(True)
+        self.assertTrue(game_size.auto_resize())
+
+    def test_a_smaller_16_9_size_is_kept(self):
+        # 2026-12-09: the 首页 dropdown offers 720p/900p too (AALC-like list),
+        # and a run leaves any 16:9 window of 1280x720 or more alone.
         game_size.remember_size((1600, 900))
+        self.assertEqual((1600, 900), game_size.saved_size())
+        game_size.remember_size((1280, 720))
+        self.assertEqual((1280, 720), game_size.saved_size())
+
+    def test_sizes_the_tool_cannot_run_in_are_not_kept(self):
+        game_size.remember_size((1024, 600))
         self.assertIsNone(game_size.saved_size())
         self.assertFalse(self.path.exists())
 
     def test_a_broken_file_reads_as_nothing_saved(self):
         self.path.parent.mkdir(parents=True)
-        for text in ("{", "[]", '{"size": "2K"}', '{"size": [1600, 900]}'):
+        for text in ("{", "[]", '{"size": "2K"}', '{"size": [1024, 600]}'):
             self.path.write_text(text, encoding="utf-8")
             self.assertIsNone(game_size.saved_size(), text)
 

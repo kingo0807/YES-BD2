@@ -245,11 +245,17 @@ def _target_outer_rect(
     frame_size: tuple[int, int],
     monitor_area: tuple[int, int, int, int],
     anchor: tuple[int, int] | None = None,
+    position: str = "free",
 ) -> tuple[int, int, int, int]:
-    """Where the resized window goes.  ``anchor``, the window's top-left
-    corner before: it stays there, pushed only as far as needed to fit on the
-    monitor (a player 2026-12-04 「我主要是想移动一下窗口到左边，自动改了分辨率
-    窗口弹到中间了」).  Without one (a maximised window), the monitor's middle."""
+    """Where the resized window goes.
+
+    ``position`` is the one chosen on 首页 (AALC's 「窗口位置」): ``free`` keeps
+    ``anchor``, the window's top-left corner before, pushed only as far as
+    needed to fit on the monitor (a player 2026-12-04 「我主要是想移动一下窗口到
+    左边，自动改了分辨率窗口弹到中间了」).  Any other value puts the window in
+    that corner of the monitor's work area, or in its middle; a maximised window
+    has no corner of its own, so it goes to the middle.
+    """
     target_outer_width = target[0] + frame_size[0]
     target_outer_height = target[1] + frame_size[1]
     monitor_left, monitor_top, monitor_right, monitor_bottom = monitor_area
@@ -258,7 +264,18 @@ def _target_outer_rect(
     if target_outer_width > monitor_width or target_outer_height > monitor_height:
         raise ManualResolutionError(_text("当前显示器无法容纳 {size} 游戏客户区。", target))
 
-    if anchor is None:
+    if position != "free":
+        left = monitor_left
+        top = monitor_top
+        if position in ("right_top", "right_bottom"):
+            left = monitor_right - target_outer_width
+        elif position == "center":
+            left = monitor_left + (monitor_width - target_outer_width) // 2
+        if position in ("left_bottom", "right_bottom"):
+            top = monitor_bottom - target_outer_height
+        elif position == "center":
+            top = monitor_top + (monitor_height - target_outer_height) // 2
+    elif anchor is None:
         left = monitor_left + (monitor_width - target_outer_width) // 2
         top = monitor_top + (monitor_height - target_outer_height) // 2
     else:
@@ -273,6 +290,7 @@ def _plan_resize(
     target: tuple[int, int],
     original_style: int,
     anchor: tuple[int, int] | None = None,
+    position: str = "free",
 ) -> tuple[int, tuple[int, int, int, int]]:
     state_bits = win32con.WS_MAXIMIZE | win32con.WS_MINIMIZE
     windowed_style = (
@@ -302,7 +320,7 @@ def _plan_resize(
         attempted.add(key)
         frame_size = backend.get_frame_size(hwnd, style, target)
         try:
-            return style, _target_outer_rect(target, frame_size, area, anchor)
+            return style, _target_outer_rect(target, frame_size, area, anchor, position)
         except ManualResolutionError as exc:
             last_error = exc
     if last_error is not None:
@@ -342,6 +360,7 @@ def resize_game_window(
     sleep: Callable[[float], None] = time.sleep,
     timeout: float = RESIZE_TIMEOUT_SECONDS,
     cancel_event: threading.Event | None = None,
+    position: str = "free",
 ) -> WindowResizeResult:
     if target not in MANUAL_RESOLUTIONS:
         raise ManualResolutionError(_text("不支持的目标分辨率：{size}。", target))
@@ -383,6 +402,8 @@ def resize_game_window(
         # A window the player placed stays where they put it; a maximised
         # one has no place of its own and goes to the middle.
         None if original_maximized else (original_rect[0], original_rect[1]),
+        # 首页「窗口位置」: anything but "free" overrides the corner above.
+        position,
     )
     _check_cancelled(cancel_event)
     # Narrow the UI-to-worker race immediately before the first mutating call.
@@ -505,11 +526,13 @@ class _ResizeJob:
         executor: object | None,
         target: tuple[int, int],
         resizer: Callable[..., WindowResizeResult],
+        position: str = "free",
     ):
         self.device_manager = device_manager
         self.executor = executor
         self.target = target
         self.resizer = resizer
+        self.position = position
         self.signals = _ResizeSignals()
         self.cancel_event = threading.Event()
 
@@ -524,6 +547,7 @@ class _ResizeJob:
                 self.target,
                 executor=self.executor,
                 cancel_event=self.cancel_event,
+                position=self.position,
             )
             _check_cancelled(self.cancel_event)
         except Exception as exc:
@@ -571,6 +595,13 @@ class ManualResolutionController(QObject):
         """
         return self._start(target, quiet=True)
 
+    def _selected_position(self) -> str:
+        """首页「窗口位置」; a widget without the dropdown leaves it free."""
+        from src.utils import game_size
+
+        value = getattr(self.widget, "selected_position", game_size.DEFAULT_POSITION)
+        return value if value in game_size.POSITIONS else game_size.DEFAULT_POSITION
+
     def _start(self, target: tuple[int, int], *, quiet: bool) -> bool:
         if self._shutting_down or self._busy:
             return False
@@ -600,7 +631,7 @@ class ManualResolutionController(QObject):
         self.widget.apply_button.setEnabled(False)
         self.widget.set_status(_text("正在调整到 {size}…", target))
 
-        job = _ResizeJob(device_manager, executor, target, self.resizer)
+        job = _ResizeJob(device_manager, executor, target, self.resizer, self._selected_position())
         job.signals.succeeded.connect(self._resize_succeeded)
         job.signals.failed.connect(self._resize_failed)
         worker = threading.Thread(

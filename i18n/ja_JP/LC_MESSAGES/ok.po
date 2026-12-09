@@ -4137,3 +4137,31 @@ msgstr "「{task}」は開始しませんでした：ゲームが「ブラウン
 
 msgid "跑图前，游戏里先设好这两样（{n}/2）"
 msgstr "周回の前にゲーム内でこの2つを設定（{n}/2）"
+
+msgid "窗口位置"
+msgstr "ウィンドウ位置"
+
+msgid "自动调整窗口"
+msgstr "ウィンドウを自動調整"
+
+msgid "现在 {size} · 自动调整已关（按「调整」才会改）"
+msgstr "現在 {size} · 自動調整はオフ（「調整」を押したときだけ変更）"
+
+msgid "无限制"
+msgstr "制限なし"
+
+msgid "左上角"
+msgstr "左上"
+
+msgid "左下角"
+msgstr "左下"
+
+msgid "右上角"
+msgstr "右上"
+
+msgid "右下角"
+msgstr "右下"
+
+msgid "居中"
+msgstr "中央"
+

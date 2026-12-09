@@ -556,7 +556,29 @@ class LiveView(QWidget):
 
 # How long a 「调整」 result stays before the live window size shows again.
 MESSAGE_SECONDS = 8.0
-GAME_SIZES = {(1920, 1080): "1080p", (2560, 1440): "2K", (3840, 2160): "4K"}
+# The sizes the 首页 dropdown offers, like AALC's 「设置使用的分辨率」 list: every
+# one of them is a 16:9 size a run works in as it is (src/utils/game_size.py
+# usable()), so a small window can be chosen here too.  1080p stays the one the
+# list starts at when nothing was saved; 3200x1800 is left out because
+# src/ui/manual_resolution.py has no resize plan for it (a plan costs a picture
+# edge test, not only a number).
+GAME_SIZES = {
+    (1280, 720): "720p",
+    (1600, 900): "900p",
+    (1920, 1080): "1080p",
+    (2560, 1440): "2K",
+    (3840, 2160): "4K",
+}
+# AALC 的「窗口位置」: where 「调整」 puts the window.  「无限制」 keeps the corner
+# the player dragged it to; the values match src/utils/game_size.py POSITIONS.
+POSITION_CHOICES = (
+    ("无限制", "free"),
+    ("左上角", "left_top"),
+    ("左下角", "left_bottom"),
+    ("右上角", "right_top"),
+    ("右下角", "right_bottom"),
+    ("居中", "center"),
+)
 
 
 class GameSizeCard(Card):
@@ -578,9 +600,13 @@ class GameSizeCard(Card):
         )
 
         self._format = format_resolution
-        # Only the three sizes the tool is built and tested for (Leo, 2026-10-03).
+        # Every size above that 「调整」 can actually set (2026-12-09: the list
+        # is AALC-like now, 720p..4K, and a run leaves any of them alone).
         self._sizes = tuple(size for size in GAME_SIZES if size in MANUAL_RESOLUTIONS)
-        row = hbox(self, (18, 12, 18, 12), 12)
+        from src.utils import game_size
+
+        outer = vbox(self, (18, 12, 18, 12), 8)
+        row = hbox(None, (0, 0, 0, 0), 12)
         row.addWidget(IconTile("monitor", 32, 17))
         texts = vbox(None, (0, 0, 0, 0), 1)
         texts.addWidget(Text("游戏视窗大小", "h3"))
@@ -590,8 +616,6 @@ class GameSizeCard(Card):
         self.combo = ComboBox(self)
         for size in self._sizes:
             self.combo.addItem(f"{GAME_SIZES[size]} · {format_resolution(size)}", userData=size)
-        from src.utils import game_size
-
         self._saved = game_size.saved_size()
         start = self._saved if self._saved in self._sizes else DEFAULT_MANUAL_RESOLUTION
         self.combo.setCurrentIndex(self._sizes.index(start))
@@ -599,9 +623,32 @@ class GameSizeCard(Card):
         row.addWidget(self.combo)
         self.apply_button = Button("调整", "secondary", size="sm")
         row.addWidget(self.apply_button)
+        outer.addLayout(row)
+
+        # 2026-12-09: AALC 的「窗口位置」「自动窗口设置」也搬过来（同一张卡第二行）。
+        from qfluentwidgets import CheckBox
+
+        picks = hbox(None, (0, 0, 0, 0), 8)
+        picks.addSpacing(44)  # line up under the title, past the icon
+        picks.addWidget(Text("窗口位置", "muted"))
+        self.position_combo = ComboBox(self)
+        for label, value in POSITION_CHOICES:
+            self.position_combo.addItem(t(label), userData=value)
+        values = [value for _label, value in POSITION_CHOICES]
+        self.position_combo.setCurrentIndex(values.index(game_size.saved_position()))
+        self.position_combo.setMinimumWidth(110)
+        picks.addWidget(self.position_combo)
+        self.auto_check = CheckBox(t("自动调整窗口"), self)
+        self.auto_check.setChecked(game_size.auto_resize())
+        picks.addWidget(self.auto_check)
+        picks.addStretch(1)
+        outer.addLayout(picks)
+
         self.controller = ManualResolutionController(self)
         self.apply_button.clicked.connect(self.controller.apply_selected_resolution)
         self.combo.currentIndexChanged.connect(self._picked)
+        self.position_combo.currentIndexChanged.connect(self._position_picked)
+        self.auto_check.toggled.connect(self._auto_toggled)
         self._message = ""
         self._message_at = 0.0
         # Until someone picks a size, the list follows the game window; a
@@ -623,8 +670,27 @@ class GameSizeCard(Card):
         value = self.combo.currentData()
         return int(value[0]), int(value[1])
 
+    @property
+    def selected_position(self) -> str:
+        value = self.position_combo.currentData()
+        return str(value or "free")
+
     def _picked(self, _index: int) -> None:
         self._user_picked = True
+
+    def _position_picked(self, _index: int) -> None:
+        from src.utils import game_size
+
+        game_size.remember_position(self.selected_position)
+
+    def _auto_toggled(self, checked: bool) -> None:
+        from src.utils import game_size
+
+        game_size.remember_auto(bool(checked))
+        if checked:
+            # 关着的时候窗口被判成「处理过」，重新打开要给它一次机会。
+            self._watch = game_size.SavedSizeWatch()
+        self.refresh()
 
     def _pressed(self) -> None:
         # A size set by hand is this window's: the watch leaves it alone.
@@ -665,7 +731,9 @@ class GameSizeCard(Card):
             return True
 
     def _watch_tick(self) -> None:
-        if self.controller.busy:
+        from src.utils import game_size
+
+        if self.controller.busy or not game_size.auto_resize():
             return
         hwnd = self._live_hwnd()
         due = self._watch.due(
@@ -715,7 +783,16 @@ class GameSizeCard(Card):
         if size is None:
             self.status.set_text("游戏开着时，选好大小按「调整」")
             return
-        if self._saved is not None:
+        from src.utils import game_size
+
+        if self._saved is not None and not game_size.auto_resize():
+            self.status.set_text(
+                tf(
+                    "现在 {size} · 自动调整已关（按「调整」才会改）",
+                    size=self._format(size),
+                )
+            )
+        elif self._saved is not None:
             self.status.set_text(
                 tf(
                     "现在 {size} · 游戏打开时自动调成 {saved}",

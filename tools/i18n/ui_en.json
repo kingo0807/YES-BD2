@@ -669,5 +669,14 @@
  "「只刷普通难度」已关掉，想只打普通战斗再打开。「挑战战斗最高关卡」可选第5、10、15关，推到后剩下的AP用快速战斗刷这一关。": "\"Normal only\" is now off; turn it on if you only want Normal. \"Challenge highest stage\" can be 5, 10 or 15; once reached, leftover AP quick-battles that stage.",
  "现在 {size} · 游戏打开时自动调成 {saved}": "Now {size} · the game is set to {saved} when it opens",
  "已按上次的选择调成 {size}": "Set to {size}, your last choice",
- "没能按上次的选择调整：{error}": "Couldn't set your last size: {error}"
+ "没能按上次的选择调整：{error}": "Couldn't set your last size: {error}",
+ "窗口位置": "Window position",
+ "自动调整窗口": "Resize window automatically",
+ "现在 {size} · 自动调整已关（按「调整」才会改）": "Now {size} · Auto resize is off (press \"Resize\" to change it)",
+ "无限制": "Free",
+ "左上角": "Top left",
+ "左下角": "Bottom left",
+ "右上角": "Top right",
+ "右下角": "Bottom right",
+ "居中": "Center"
 }

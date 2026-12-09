@@ -4170,3 +4170,31 @@ msgstr "「{task}」이(가) 시작되지 않았습니다: 게임이 「브라�
 
 msgid "跑图前，游戏里先设好这两样（{n}/2）"
 msgstr "파밍 전에 게임에서 이 두 가지를 설정 ({n}/2)"
+
+msgid "窗口位置"
+msgstr "창 위치"
+
+msgid "自动调整窗口"
+msgstr "창 자동 조정"
+
+msgid "现在 {size} · 自动调整已关（按「调整」才会改）"
+msgstr "현재 {size} · 자동 조정 꺼짐(‘조정’을 눌러야 바뀝니다)"
+
+msgid "无限制"
+msgstr "제한 없음"
+
+msgid "左上角"
+msgstr "왼쪽 위"
+
+msgid "左下角"
+msgstr "왼쪽 아래"
+
+msgid "右上角"
+msgstr "오른쪽 위"
+
+msgid "右下角"
+msgstr "오른쪽 아래"
+
+msgid "居中"
+msgstr "가운데"
+

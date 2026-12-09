@@ -1,7 +1,9 @@
 import os
 import re
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -1040,6 +1042,16 @@ class GameSizeCardTest(unittest.TestCase):
         saved = mock.patch.object(game_size, "saved_size", return_value=None)
         saved.start()
         self.addCleanup(saved.stop)
+        # 窗口位置 / 自动调整 存在同一份文件里：这一张卡也只读写临时文件。
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        saved_file = mock.patch.object(
+            game_size,
+            "SAVED_SIZE_FILE",
+            Path(folder.name) / "configs" / "game_window_size.json",
+        )
+        saved_file.start()
+        self.addCleanup(saved_file.stop)
         card = home.GameSizeCard()
         self.addCleanup(card.deleteLater)
         return card, window, home
@@ -1063,6 +1075,36 @@ class GameSizeCardTest(unittest.TestCase):
         card.combo.setCurrentIndex(card._sizes.index((2560, 1440)))
         card.refresh()
         self.assertEqual(card.selected_resolution, (2560, 1440))
+
+    def test_the_window_position_and_auto_resize_are_choices(self):
+        # 2026-12-09: AALC 的「窗口位置」「自动窗口设置」也在这一张卡上。
+        from src.utils import game_size
+
+        card, _window, _home = self._card(1920, 1080)
+        self.assertEqual(6, card.position_combo.count())
+        self.assertEqual("free", card.selected_position)
+        self.assertTrue(card.auto_check.isChecked())
+
+        card.position_combo.setCurrentIndex(3)  # 右上角
+        self.assertEqual("right_top", card.selected_position)
+        self.assertEqual("right_top", game_size.saved_position())
+
+        card.auto_check.setChecked(False)
+        self.assertFalse(game_size.auto_resize())
+        card.auto_check.setChecked(True)
+        self.assertTrue(game_size.auto_resize())
+
+    def test_the_dropdown_offers_the_smaller_16_9_sizes_too(self):
+        # 2026-12-09 「像 AALC 那样，下拉可以选择」: 720p/900p are choices now,
+        # beside 1080p/2K/4K, and each of them can be picked.
+        card, _window, _home = self._card(1920, 1080)
+        self.assertEqual(
+            [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)],
+            list(card._sizes),
+        )
+        for size in card._sizes:
+            card.combo.setCurrentIndex(card._sizes.index(size))
+            self.assertEqual(size, card.selected_resolution)
 
 
 class SaleDayTickTest(unittest.TestCase):

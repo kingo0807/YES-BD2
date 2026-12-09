@@ -12,7 +12,9 @@ non-16:9 picture is set to 1920x1080 first.
 """
 
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -74,6 +76,19 @@ class PutBack:
         return self.why
 
 
+def isolated_saved_file(test: unittest.TestCase) -> None:
+    """首页的窗口设定（尺寸/位置/自动调整）写到测试自己的临时文件，不碰 configs/。"""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    patcher = mock.patch.object(
+        game_size,
+        "SAVED_SIZE_FILE",
+        Path(folder.name) / "configs" / "game_window_size.json",
+    )
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
 def reset():
     game_size._last_notified["at"] = 0.0
     game_size._last_failed_fix.clear()
@@ -112,6 +127,7 @@ class Recorder:
 class GameSizeTest(unittest.TestCase):
     def setUp(self):
         reset()
+        isolated_saved_file(self)
 
     def test_supported_sizes(self):
         for size in ((1920, 1080), (2560, 1440), (3840, 2160), (1919, 1080), (3840, 2158)):
@@ -189,6 +205,21 @@ class GameSizeTest(unittest.TestCase):
         self.assertIn("已自动调成 1920×1080", task.info[game_size.NOTICE_KEY])
         self.assertEqual([True], [notify for _text, notify in task.infos])
         self.assertEqual([], task.warnings)
+
+    def test_auto_resize_off_leaves_the_window_alone(self):
+        # 2026-12-09 首页「自动调整窗口」: 关掉后跑前不改窗口，只提醒一次。
+        found = executor(1024, 600)
+        resize = resizes_to(found)
+        task = Recorder(found)
+        clock = Clock()
+        with mock.patch.object(game_size, "auto_resize", return_value=False):
+            self.assertTrue(
+                game_size.fix_or_warn(task, resize=resize, sleep=clock.sleep, monotonic=clock)
+            )
+        self.assertEqual([], resize.calls)
+        text = task.info[game_size.NOTICE_KEY]
+        self.assertIn("自动调整", text)
+        self.assertIn("1024×600", text)
 
     def test_resize_refused_warns_with_the_reason(self):
         found = executor(1024, 600)
@@ -295,6 +326,7 @@ class PutBackAfterRunTest(unittest.TestCase):
 
     def setUp(self):
         reset()
+        isolated_saved_file(self)
 
     def _run(self, found, resize, put_back, body=lambda: None):
         task = Recorder(found)
@@ -444,6 +476,7 @@ class PutBackAfterRunTest(unittest.TestCase):
 class GuardedRunTest(unittest.TestCase):
     def setUp(self):
         reset()
+        isolated_saved_file(self)
 
     def _task(self, size, opt_in=True):
         class Task(BaseBD2Task):
@@ -545,6 +578,10 @@ class GuardedRunTest(unittest.TestCase):
 
 
 class BatchTest(unittest.TestCase):
+    def setUp(self):
+        reset()
+        isolated_saved_file(self)
+
     def test_batch_fixes_the_size_once_then_runs_its_children(self):
         try:
             from src.tasks.DailyBatchTask import DailyBatchTask

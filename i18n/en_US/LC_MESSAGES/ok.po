@@ -4811,3 +4811,31 @@ msgstr "\"{task}\" did not start: the game is on the \"Agree to the Brown Dust 2
 
 msgid "跑图前，游戏里先设好这两样（{n}/2）"
 msgstr "Set these two in the game before farming ({n}/2)"
+
+msgid "窗口位置"
+msgstr "Window position"
+
+msgid "自动调整窗口"
+msgstr "Resize window automatically"
+
+msgid "现在 {size} · 自动调整已关（按「调整」才会改）"
+msgstr "Now {size} · Auto resize is off (press \"Resize\" to change it)"
+
+msgid "无限制"
+msgstr "Free"
+
+msgid "左上角"
+msgstr "Top left"
+
+msgid "左下角"
+msgstr "Bottom left"
+
+msgid "右上角"
+msgstr "Top right"
+
+msgid "右下角"
+msgstr "Bottom right"
+
+msgid "居中"
+msgstr "Center"
+

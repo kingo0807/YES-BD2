@@ -515,8 +515,50 @@ class ManualResolutionTest(unittest.TestCase):
             )
         self.assertEqual([], backend.calls)
 
+    def test_a_chosen_corner_puts_the_window_there(self):
+        """2026-12-09 首页「窗口位置」，照 AALC 的 左上/左下/右上/右下/居中。"""
+        manager = _FakeDeviceManager()
+        for position, expected in (
+            ("left_top", (0, 0, 1936, 1119)),
+            ("right_top", (624, 0, 2560, 1119)),
+            ("left_bottom", (0, 281, 1936, 1400)),
+            ("right_bottom", (624, 281, 2560, 1400)),
+            ("center", (312, 140, 2248, 1259)),
+        ):
+            with self.subTest(position=position):
+                backend = _FakeBackend(
+                    style=win32con.WS_OVERLAPPEDWINDOW,
+                    rect=(100, 100, 1700, 1000),
+                    monitor_area=(0, 0, 2560, 1400),
+                    monitor_bounds=(0, 0, 2560, 1440),
+                )
+
+                resize_game_window(
+                    manager, (1920, 1080), backend=backend, position=position,
+                    monotonic=lambda: 0.0, sleep=lambda _seconds: None,
+                )
+
+                self.assertEqual(expected, backend.rect)
+                self.assertTrue(backend.style & win32con.WS_CAPTION)
+
+    def test_free_still_keeps_the_corner_the_player_dragged(self):
+        manager = _FakeDeviceManager()
+        backend = _FakeBackend(
+            style=win32con.WS_OVERLAPPEDWINDOW,
+            rect=(0, 120, 1616, 1059),
+            monitor_area=(0, 0, 2560, 1400),
+            monitor_bounds=(0, 0, 2560, 1440),
+        )
+
+        resize_game_window(
+            manager, (1920, 1080), backend=backend, position="free",
+            monotonic=lambda: 0.0, sleep=lambda _seconds: None,
+        )
+
+        self.assertEqual((0, 120, 1936, 1239), backend.rect)
+
     def test_resize_job_reports_failures_without_touching_qt_widgets(self):
-        def fail(_manager, target, *, executor, cancel_event):
+        def fail(_manager, target, *, executor, cancel_event, position):
             self.assertFalse(cancel_event.is_set())
             raise ManualResolutionError(f"拒绝 {format_resolution(target)}")
 
